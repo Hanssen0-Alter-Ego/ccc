@@ -131,6 +131,7 @@ findCellsByLock(
   withData?: boolean,
   order?: "asc" | "desc",
   limit?: number,
+  typeSearchMode?: "prefix" | "exact",
 ): AsyncGenerator<Cell>;
 
 // Convenience: find cells by type script
@@ -141,6 +142,8 @@ findCellsByType(
   limit?: number,
 ): AsyncGenerator<Cell>;
 ```
+
+The optional type filter in `findCellsByLock` matches by prefix by default. Pass `"exact"` as the last argument to match the full type script.
 
 ### Transactions search
 

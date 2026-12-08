@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Cell, OutPoint, Transaction } from "../ckb";
+import { Cell, OutPoint, Script, Transaction } from "../ckb";
 import { JsonRpcTransportHttp } from "../jsonRpc/transports/http";
 import { ClientCacheMemory } from "./cache/memory";
 import { ClientPublicTestnet } from "./clientPublicTestnet";
@@ -105,6 +105,54 @@ describe("Client", () => {
       const result = await client.getCell(outPoint);
       expect(result).toBeUndefined();
     });
+  });
+
+  describe("findCellsByLock", () => {
+    it.each(["prefix", "exact"] as const)(
+      "returns a matching typed cell using %s secondary matching",
+      async (mode) => {
+        const lock = Script.from({
+          codeHash: `0x${"11".repeat(32)}`,
+          hashType: "type",
+          args: "0xa1",
+        });
+        const type = Script.from({
+          codeHash: `0x${"22".repeat(32)}`,
+          hashType: "type",
+          args: "0xb2c3",
+        });
+        const cell = Cell.from({
+          outPoint: { txHash: `0x${"33".repeat(32)}`, index: 0 },
+          cellOutput: { capacity: 100, lock, type },
+          outputData: "0x",
+        });
+        const page = vi
+          .spyOn(client, "findCellsPagedNoCache")
+          .mockResolvedValue({ cells: [cell], lastCursor: "0x01" });
+
+        const cells = [];
+        for await (const matched of client.findCellsByLock(
+          lock,
+          type,
+          undefined,
+          undefined,
+          undefined,
+          mode === "exact" ? mode : undefined,
+        )) {
+          cells.push(matched);
+        }
+
+        expect(cells).toEqual([cell]);
+        expect(page).toHaveBeenCalledTimes(1);
+        const [[key, order, limit, cursor]] = page.mock.calls;
+        expect(key).toMatchObject({ script: lock, scriptSearchMode: "exact" });
+        expect(key.filter).toMatchObject({ script: type });
+        expect(key.filter?.scriptLenRange).toEqual(
+          mode === "exact" ? [35n, 36n] : undefined,
+        );
+        expect([order, limit, cursor]).toEqual([undefined, 10, undefined]);
+      },
+    );
   });
 
   describe("findCellsPaged", () => {

@@ -221,6 +221,8 @@ for await (const { spore } of findSporesBySigner({
 | `findSporeClusters(params)`         | Query Clusters by lock              |
 | `findSporeClustersBySigner(params)` | Query Clusters owned by a signer    |
 
+Pass `lockSearchMode: "exact"` to `findSpores` or `findSporeClusters` to match the full owner lock script. The default `"prefix"` mode can discover lock variants.
+
 ## Troubleshooting
 
 **`createSpore` fails with "not enough capacity"**

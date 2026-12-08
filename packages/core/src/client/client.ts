@@ -3,6 +3,7 @@ import {
   CellDep,
   OutPoint,
   OutPointLike,
+  Script,
   ScriptLike,
   Transaction,
   TransactionLike,
@@ -27,6 +28,7 @@ import {
   ClientFindTransactionsGroupedResponse,
   ClientFindTransactionsResponse,
   ClientIndexerSearchKey,
+  ClientIndexerSearchKeyFilter,
   ClientIndexerSearchKeyLike,
   ClientIndexerSearchKeyTransactionLike,
   ClientTransactionResponse,
@@ -580,6 +582,7 @@ export abstract class Client {
    * @param withData - Whether to include cell data (default: true).
    * @param order - Sort order by block number ("asc" or "desc").
    * @param limit - Page size for each RPC call (default: 10).
+   * @param typeSearchMode - Match the secondary type by prefix (default) or exactly.
    * @returns An async generator yielding matching cells.
    *
    * @example
@@ -600,31 +603,38 @@ export abstract class Client {
    * const xudtType = await ccc.Script.fromKnownScript(
    *   client, ccc.KnownScript.XUdt, "0xOWNER_LOCK_HASH...",
    * );
-   * for await (const cell of client.findCellsByLock(lock, xudtType)) {
+   * for await (const cell of client.findCellsByLock(lock, xudtType, undefined, undefined, undefined, "exact")) {
    *   console.log(`UDT cell found`);
    * }
    * ```
    */
-  findCellsByLock(
+  async *findCellsByLock(
     lock: ScriptLike,
     type?: ScriptLike | null,
     withData = true,
     order?: "asc" | "desc",
     limit = 10,
+    typeSearchMode: "prefix" | "exact" = "prefix",
   ): AsyncGenerator<Cell> {
-    return this.findCells(
+    const exactType =
+      type && typeSearchMode === "exact" ? Script.from(type) : undefined;
+    for await (const cell of this.findCells(
       {
         script: lock,
         scriptType: "lock",
         scriptSearchMode: "exact",
-        filter: {
-          script: type,
-        },
+        filter: exactType
+          ? ClientIndexerSearchKeyFilter.exactScript(exactType)
+          : { script: type },
         withData,
       },
       order,
       limit,
-    );
+    )) {
+      if (!exactType || cell.cellOutput.type?.eq(exactType)) {
+        yield cell;
+      }
+    }
   }
 
   /**

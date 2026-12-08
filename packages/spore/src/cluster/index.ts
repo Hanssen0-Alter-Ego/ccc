@@ -241,10 +241,12 @@ export async function* findSporeClustersBySigner(params: {
  *
  * @param params.client the client to search clusters
  * @param params.lock the lock of clusters
+ * @param params.lockSearchMode match the owner lock by prefix (default) or exactly
  */
 export async function* findSporeClusters(params: {
   client: ccc.Client;
   lock?: ccc.ScriptLike;
+  lockSearchMode?: "prefix" | "exact";
   order?: "asc" | "desc";
   limit?: number;
   scriptInfos?: SporeScriptInfoLike[];
@@ -254,7 +256,14 @@ export async function* findSporeClusters(params: {
   clusterData: ClusterDataView;
   scriptInfo: SporeScriptInfo;
 }> {
-  const { client, lock, order, limit, scriptInfos } = params;
+  const { client, lock, lockSearchMode, order, limit, scriptInfos } = params;
+  const exactLock =
+    lock && lockSearchMode === "exact" ? ccc.Script.from(lock) : undefined;
+  const filter = exactLock
+    ? ccc.ClientIndexerSearchKeyFilter.exactScript(exactLock)
+    : lock
+      ? { script: lock }
+      : undefined;
   for (const scriptInfo of scriptInfos ??
     Object.values(getClusterScriptInfos(client))) {
     if (!scriptInfo) {
@@ -270,15 +279,14 @@ export async function* findSporeClusters(params: {
         scriptType: "type",
         scriptSearchMode: "prefix",
         withData: true,
-        filter: lock
-          ? {
-              script: lock,
-            }
-          : undefined,
+        filter,
       },
       order,
       limit,
     )) {
+      if (exactLock && !cluster.cellOutput.lock.eq(exactLock)) {
+        continue;
+      }
       yield {
         cell: cluster,
         cluster,

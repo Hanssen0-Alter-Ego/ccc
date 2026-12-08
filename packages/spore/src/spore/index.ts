@@ -319,6 +319,7 @@ export async function* findSporesBySigner(params: {
  *
  * @param params.client the client to search spores
  * @param params.lock the lock of spores
+ * @param params.lockSearchMode match the owner lock by prefix (default) or exactly
  * @param params.clusterId the cluster that spores belong to. "" to find public spores
  * @param params.scriptInfos the deployed script infos of spores
  * @param params.limit the limit of spores to search
@@ -328,6 +329,7 @@ export async function* findSporesBySigner(params: {
 export async function* findSpores(params: {
   client: ccc.Client;
   lock?: ccc.ScriptLike;
+  lockSearchMode?: "prefix" | "exact";
   clusterId?: ccc.HexLike;
   scriptInfos?: SporeScriptInfoLike[];
   limit?: number;
@@ -338,7 +340,15 @@ export async function* findSpores(params: {
   sporeData: SporeDataView;
   scriptInfo: SporeScriptInfo;
 }> {
-  const { client, lock, clusterId, scriptInfos, limit, order } = params;
+  const { client, lock, lockSearchMode, clusterId, scriptInfos, limit, order } =
+    params;
+  const exactLock =
+    lock && lockSearchMode === "exact" ? ccc.Script.from(lock) : undefined;
+  const filter = exactLock
+    ? ccc.ClientIndexerSearchKeyFilter.exactScript(exactLock)
+    : lock
+      ? { script: lock }
+      : undefined;
   for (const scriptInfo of scriptInfos ??
     Object.values(getSporeScriptInfos(client))) {
     if (!scriptInfo) {
@@ -353,15 +363,14 @@ export async function* findSpores(params: {
         scriptType: "type",
         scriptSearchMode: "prefix",
         withData: true,
-        filter: lock
-          ? {
-              script: lock,
-            }
-          : undefined,
+        filter,
       },
       order,
       limit,
     )) {
+      if (exactLock && !spore.cellOutput.lock.eq(exactLock)) {
+        continue;
+      }
       const sporeData = unpackToRawSporeData(spore.outputData);
       if (matchClusterFilter(sporeData.clusterId, clusterId)) {
         yield {

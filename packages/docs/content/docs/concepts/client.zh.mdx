@@ -131,6 +131,7 @@ findCellsByLock(
   withData?: boolean,
   order?: "asc" | "desc",
   limit?: number,
+  typeSearchMode?: "prefix" | "exact",
 ): AsyncGenerator<Cell>;
 
 // 快捷方法：按 Type 脚本查询 Cell
@@ -141,6 +142,8 @@ findCellsByType(
   limit?: number,
 ): AsyncGenerator<Cell>;
 ```
+
+`findCellsByLock` 的可选 type 过滤默认按前缀匹配。将最后一个参数设为 `"exact"` 可精确匹配完整 type 脚本。
 
 ### 交易查询
 

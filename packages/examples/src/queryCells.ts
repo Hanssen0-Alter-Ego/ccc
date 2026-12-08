@@ -31,7 +31,14 @@ const xudtType = await ccc.Script.fromKnownScript(
 );
 
 let udtCount = 0;
-for await (const cell of signer.client.findCellsByLock(lock, xudtType)) {
+for await (const cell of signer.client.findCellsByLock(
+  lock,
+  xudtType,
+  undefined,
+  undefined,
+  undefined,
+  "exact",
+)) {
   const balance = ccc.udtBalanceFrom(cell.outputData);
   console.log(
     `UDT Cell: ${cell.outPoint.txHash}:${cell.outPoint.index}`,

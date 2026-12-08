@@ -219,6 +219,8 @@ for await (const { spore } of findSporesBySigner({
 | `findSporeClusters(params)`         | 按 Lock 查询 Cluster              |
 | `findSporeClustersBySigner(params)` | 查询 `signer` 持有的 Cluster      |
 
+如需精确匹配完整的所有者 lock 脚本，向 `findSpores` 或 `findSporeClusters` 传入 `lockSearchMode: "exact"`。默认的 `"prefix"` 模式可用于发现 lock 变体。
+
 ## 常见问题
 
 **`createSpore` 报"not enough capacity"错误**
