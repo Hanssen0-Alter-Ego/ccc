@@ -6,21 +6,14 @@ import {
   ClientPublicTestnet,
   ClientTransactionResponse,
   hexFrom,
+  KnownScript,
   Script,
   Transaction,
   type TransactionLike,
   WitnessArgs,
 } from "@ckb-ccc/core";
 import { describe, expect, it, vi } from "vitest";
-import {
-  SignerCkbSphincs,
-  SPHINCS_LOCK_MAINNET,
-  SPHINCS_LOCK_TESTNET,
-  SPHINCS_LOCK_TESTNET_DATA1,
-  SPHINCS_LOCK_TESTNET_DATA2,
-  SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
-  sphincsLockArgs,
-} from "./index.js";
+import { SignerCkbSphincs } from "./index.js";
 
 const publicKey = Uint8Array.from({ length: 32 }, (_, i) => i);
 const signature = new Uint8Array(7856).fill(0x5a);
@@ -68,10 +61,9 @@ async function fixture(presentEmptyOutputType = true) {
   const client = new ClientPublicTestnet();
   const signer = new SignerCkbSphincs(client, {
     publicKey,
-    deployment: SPHINCS_LOCK_TESTNET,
     signDigest,
   });
-  const { script: lock } = await signer.getRecommendedAddressObj();
+  const [, { script: lock }] = await signer.getAddressObjs();
   const previous = [
     previousCell("01", { capacity: 100_00000000n, lock: otherLock }, "0x77"),
     previousCell(
@@ -114,114 +106,89 @@ async function fixture(presentEmptyOutputType = true) {
 }
 
 describe("SLH-DSA-SHA2-128s CKB lock", () => {
-  it("uses the documented single-key args and matches the explicit deployment", async () => {
-    // Independent Python hashlib BLAKE2b-256 vector over the prefix and bytes 0..31.
-    expect(sphincsLockArgs(publicKey)).toBe(
-      "0x6d67c3add6d2fec27bedb0383a97abf7d0ed4084af15f85200c4e362d4201134",
-    );
-    expect(() => sphincsLockArgs(new Uint8Array(33))).toThrow("32 bytes");
-    expect(
-      () =>
-        new SignerCkbSphincs(new ClientPublicTestnet(), {
-          deployment: SPHINCS_LOCK_MAINNET,
-          publicKey,
-        }),
-    ).toThrow("does not match");
-    const mainnet = new SignerCkbSphincs(new ClientPublicMainnet(), {
-      publicKey,
+  it("selects the registered mainnet deployment and validates the public key", async () => {
+    const client = new ClientPublicMainnet();
+    const signer = new SignerCkbSphincs(client, { publicKey });
+    const mainnet = await signer.getAddressObjs();
+    const deployment = await client.getKnownScript(KnownScript.Sphincs);
+    expect(mainnet).toHaveLength(1);
+    expect(mainnet[0].toString()).toMatch(/^ckb1/);
+    expect(mainnet[0].script).toMatchObject({
+      codeHash: deployment.codeHash,
+      hashType: "type",
+      // Independent Python hashlib BLAKE2b-256 vector over the prefix and bytes 0..31.
+      args: "0x6d67c3add6d2fec27bedb0383a97abf7d0ed4084af15f85200c4e362d4201134",
     });
-    const mainAddress = await mainnet.getRecommendedAddressObj();
-    const { signer, lock } = await fixture();
-    const testAddress = await signer.getRecommendedAddressObj();
-    expect(mainAddress.toString()).toMatch(/^ckb1/);
-    expect(testAddress.toString()).toMatch(/^ckt1/);
-    expect(mainAddress.script.args).toBe(lock.args);
-    expect(mainAddress.script.codeHash).not.toBe(lock.codeHash);
-    expect(mainAddress.script.hashType).toBe("type");
-    expect(testAddress.script.hashType).toBe("data1");
+    expect(
+      () => new SignerCkbSphincs(client, { publicKey: new Uint8Array(33) }),
+    ).toThrow("32 bytes");
   });
 
   it("recommends data2 and restores both testnet addresses from the same key", async () => {
     const client = new ClientPublicTestnet();
-    const dual = new SignerCkbSphincs(client, { publicKey });
-    const data1 = new SignerCkbSphincs(client, {
-      deployment: SPHINCS_LOCK_TESTNET_DATA1,
-      publicKey,
-    });
-    const data2 = new SignerCkbSphincs(client, {
-      deployment: SPHINCS_LOCK_TESTNET_DATA2,
-      publicKey,
-    });
-    const [newAddress, oldAddress] = await dual.getAddresses();
-    expect(newAddress).not.toBe(oldAddress);
-    expect(newAddress).toBe(await dual.getRecommendedAddress());
-    expect(newAddress).toBe(await data2.getRecommendedAddress());
-    expect(oldAddress).toBe(await data1.getRecommendedAddress());
-    expect(await data1.getAddresses()).toEqual([oldAddress]);
-    expect(await data2.getAddresses()).toEqual([newAddress]);
-    expect(SPHINCS_LOCK_TESTNET).toBe(SPHINCS_LOCK_TESTNET_DATA1);
+    const signer = new SignerCkbSphincs(client, { publicKey });
+    const [data2, data1] = await signer.getAddressObjs();
+    const deployment = await client.getKnownScript(KnownScript.Sphincs);
+    expect([data2.script.hashType, data1.script.hashType]).toEqual([
+      "data2",
+      "data1",
+    ]);
+    expect(data2.script.codeHash).toBe(deployment.codeHash);
+    expect(data1.script.codeHash).toBe(deployment.codeHash);
+    expect(data1.script.args).toBe(data2.script.args);
+    expect(data1.toString()).not.toBe(data2.toString());
+    expect(data2.toString()).toMatch(/^ckt1/);
+    expect(await signer.getRecommendedAddress()).toBe(data2.toString());
     const restored = new SignerCkbSphincs(client, {
       publicKey: hexFrom(publicKey),
     });
-    expect(await restored.getAddresses()).toEqual([newAddress, oldAddress]);
+    expect(await restored.getAddresses()).toEqual([
+      data2.toString(),
+      data1.toString(),
+    ]);
   });
 
-  it("accepts explicit overrides and ignores an undefined alternative", async () => {
-    const client = new ClientPublicTestnet();
-    const single = new SignerCkbSphincs(client, {
-      publicKey,
-      deployment: SPHINCS_LOCK_TESTNET_DATA1,
-      deployments: undefined,
-    });
-    const [address] = await single.getAddressObjs();
-    expect(
-      (await single.getAddressObjs()).map(({ script }) => script.hashType),
-    ).toEqual(["data1"]);
-    const overrides = new SignerCkbSphincs(client, {
-      publicKey,
-      deployment: undefined,
-      deployments: [SPHINCS_LOCK_TESTNET_DATA1, SPHINCS_LOCK_TESTNET_DATA2],
-    });
-    expect(await overrides.getRecommendedAddress()).toBe(address.toString());
-    const defaulted = new SignerCkbSphincs(client, {
-      publicKey,
-      deployment: undefined,
-      deployments: undefined,
-    });
-    expect(await defaulted.getAddresses()).toHaveLength(2);
-    expect(() => {
-      // @ts-expect-error An explicit list must be nonempty.
-      new SignerCkbSphincs(client, { publicKey, deployments: [] });
-    }).toThrow("Specify a single SPHINCS+ deployment or a nonempty list");
-    const both = {
-      publicKey,
-      deployment: SPHINCS_LOCK_TESTNET_DATA1,
-      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
-    };
-    expect(() => {
-      // @ts-expect-error A concrete deployment and a list are mutually exclusive.
-      new SignerCkbSphincs(client, both);
-    }).toThrow("Specify a single SPHINCS+ deployment or a nonempty list");
-  });
-
-  it("requires a trusted deployment for generic clients even with a testnet prefix", async () => {
-    const custom = new (class extends ClientJsonRpc {
+  it("uses the registered script on a custom client instead of inferring from its prefix", async () => {
+    class LocalClient extends ClientJsonRpc {
       get addressPrefix() {
         return "ckt";
       }
-    })("http://127.0.0.1:8114");
-    expect(() => new SignerCkbSphincs(custom, { publicKey })).toThrow(
-      "Specify a SPHINCS+ deployment for a custom CKB client",
-    );
-    const explicit = new SignerCkbSphincs(custom, {
-      publicKey,
-      deployment: {
-        ...SPHINCS_LOCK_TESTNET_DATA1,
-        codeHash: otherLock.codeHash,
+    }
+    const empty = new LocalClient("http://127.0.0.1:8114");
+    await expect(
+      new SignerCkbSphincs(empty, { publicKey }).getAddressObjs(),
+    ).rejects.toThrow("No script information was found for Sphincs");
+    const client = new LocalClient("http://127.0.0.1:8114", {
+      scripts: {
+        [KnownScript.Sphincs]: {
+          codeHash: otherLock.codeHash,
+          hashType: "data2",
+          cellDeps: [
+            { cellDep: { outPoint: outPoint("fb"), depType: "code" } },
+          ],
+        },
       },
     });
-    const [address] = await explicit.getAddressObjs();
-    expect(address.script.codeHash).toBe(otherLock.codeHash);
+    const signer = new SignerCkbSphincs(client, { publicKey });
+    const [address] = await signer.getAddressObjs();
+    expect(await signer.getAddresses()).toHaveLength(1);
+    expect(address.script).toMatchObject({
+      codeHash: otherLock.codeHash,
+      hashType: "data2",
+    });
+    const previous = previousCell(
+      "fc",
+      { capacity: 100_00000000n, lock: address.script },
+      "0x",
+    );
+    vi.spyOn(client, "getTransactionNoCache").mockResolvedValue(
+      previous.response,
+    );
+    const prepared = await signer.prepareTransaction({
+      inputs: [previous.input],
+    });
+    expect(prepared.cellDeps).toHaveLength(1);
+    expect(prepared.cellDeps[0].outPoint.txHash).toBe(outPoint("fb").txHash);
   });
 
   it("signs each supported group independently and preserves other witnesses", async () => {
@@ -232,7 +199,6 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
       .mockReturnValueOnce(signature)
       .mockReturnValueOnce(secondSignature);
     const signer = new SignerCkbSphincs(client, {
-      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
       publicKey,
       signDigest,
     });
@@ -304,18 +270,10 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
     expect(signed.toBytes().length).toBe(prepared.toBytes().length);
     expect(signed.hash()).toBe(prepared.hash());
 
-    const legacy = new SignerCkbSphincs(client, {
-      deployment: SPHINCS_LOCK_TESTNET,
-      publicKey,
-      signDigest,
-    });
-    const legacyPrepared = await legacy.prepareTransaction(tx);
-    expect(legacyPrepared.getWitnessArgsUnsafe(1)?.lock).toBe(
-      prefix + "00".repeat(7856),
-    );
-    expect(legacyPrepared.witnesses[2]).toBe(tx.witnesses[2]);
+    const partial = prepared.clone();
+    partial.witnesses[2] = tx.witnesses[2];
     signDigest.mockClear();
-    await expect(signer.signOnlyTransaction(legacyPrepared)).rejects.toThrow(
+    await expect(signer.signOnlyTransaction(partial)).rejects.toThrow(
       "Prepare",
     );
     expect(signDigest).not.toHaveBeenCalled();
@@ -379,7 +337,7 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
     async (present, expected) => {
       // Oracle: independent Molecule encoding and Python hashlib.blake2b,
       // following the upstream Rust CKB_TX_MESSAGE_ALL serialization.
-      const { signer, signDigest, tx } = await fixture(present);
+      const { client, signer, signDigest, tx } = await fixture(present);
       const prepared = await signer.prepareTransaction(tx);
       expect(signDigest).not.toHaveBeenCalled();
       expect(prepared.hash()).toBe(
@@ -387,7 +345,10 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
       );
       expect(tx.cellDeps).toHaveLength(0);
       expect(prepared.cellDeps).toHaveLength(1);
-      expect(prepared.cellDeps[0].eq(SPHINCS_LOCK_TESTNET.cellDep)).toBe(true);
+      const deployment = await client.getKnownScript(KnownScript.Sphincs);
+      expect(prepared.cellDeps[0].eq(deployment.cellDeps[0].cellDep)).toBe(
+        true,
+      );
       const prefix = "0x8001010163" + hexFrom(publicKey).slice(2);
       expect(prepared.getWitnessArgsUnsafe(1)?.lock).toBe(
         prefix + "00".repeat(7856),
@@ -469,7 +430,9 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
     });
     expect(signDigest).not.toHaveBeenCalled();
     expect(tx.outputs).toHaveLength(2);
-    expect(tx.outputs[1].lock.eq(lock)).toBe(true);
+    expect(
+      tx.outputs[1].lock.eq((await signer.getRecommendedAddressObj()).script),
+    ).toBe(true);
     expect(tx.estimateFee(1_000n)).toBeGreaterThan(7_893n);
     expect(
       200_00000000n - tx.outputs[0].capacity - tx.outputs[1].capacity,
@@ -492,7 +455,6 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
     await expect(signer.signOnlyTransaction(tx)).rejects.toThrow("Prepare");
     expect(signDigest).not.toHaveBeenCalled();
     const watchOnly = new SignerCkbSphincs(client, {
-      deployment: SPHINCS_LOCK_TESTNET,
       publicKey,
     });
     const prepared = await watchOnly.prepareTransaction(tx);

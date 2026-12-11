@@ -8,10 +8,12 @@ initially limited to **single-key SLH-DSA-SHA2-128s** (FIPS 205).
 import { ClientPublicTestnet } from "@ckb-ccc/core";
 import { SignerCkbSphincs } from "@ckb-ccc/sphincs-lock";
 
-const signer = new SignerCkbSphincs(new ClientPublicTestnet(), {
+const clientOwner = ClientPublicTestnet.open();
+const signer = new SignerCkbSphincs(clientOwner.value, {
   publicKey: backend.publicKey,
   signDigest: (digest) => backend.signDigest(digest),
 });
+// Dispose clientOwner when the client is no longer needed.
 ```
 
 The example's `backend` is application-provided. It must sign the raw
@@ -20,20 +22,15 @@ the 7,856-byte signature. This package does not generate, store, or recover keys
 and does not implement the signature primitive itself. Without `signDigest`,
 the signer can still derive the addresses, query cells, and prepare transactions.
 
-With `ClientPublicTestnet`, the signer exposes both `data2` and `data1` addresses
-for the same key and signs both if they appear in the same transaction. `data2`
-is the recommended receive/change address; existing `data1` cells remain
-spendable without migrating them first. Both hash types refer to the same
-deployed testnet code cell. With `ClientPublicMainnet`, the signer defaults to
-the upstream mainnet type-hash deployment.
+The signer reads the deployment from the client's `KnownScript.Sphincs` entry,
+just like other known CKB scripts. The public testnet client tracks both
+`data2` and `data1` for the same key and recommends `data2` for receive and
+change. The public mainnet client uses the upstream `type` deployment.
 
-Devnets and other custom networks must use explicit, trusted deployment
-metadata. If you reuse a public client class with an RPC pointing at a different
-network, override the default rather than relying on its address prefix.
-Pass `deployment` for one deployment or `deployments` for an ordered list;
-the first entry is preferred for receive/change. The explicit testnet
-`SPHINCS_LOCK_TESTNET_DATA1`, `SPHINCS_LOCK_TESTNET_DATA2`, and
-`SPHINCS_LOCK_TESTNET_DEPLOYMENTS` presets remain available.
+For a custom network, register its trusted deployment under
+`KnownScript.Sphincs` in the client's `scripts` configuration. A `data1`
+entry assumes the registered verifier also runs under VM v2 and tracks both
+address forms; a `data2` or `type` entry tracks just that form.
 
 `prepareTransaction` adds the deployment's code cell dep and sizes the first
 witness of each matching lock group before CCC estimates fees. Once inputs,
@@ -42,10 +39,8 @@ outputs, dependencies and non-signature witness fields are final, call
 The digest uses `CKB_TX_MESSAGE_ALL`, including all resolved previous outputs
 and their data. The client must be able to retrieve full previous transactions
 by hash, even if an indexer omitted cell data. With multiple lock groups,
-prepare every group before collecting
-signatures. Custom lock deployments such as OffCKB may be supplied explicitly;
-only use trusted deployment metadata. A CKB RPC may require callers to select
-its custom-lock output policy explicitly rather than using the default policy.
+prepare every group before collecting signatures. A CKB RPC may require callers
+to select its custom-lock output policy explicitly.
 
 Arbitrary message signatures, multisig, other parameter sets and account
 migration are out of scope.

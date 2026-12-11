@@ -3,15 +3,11 @@ import {
   bytesFrom,
   type BytesLike,
   type CellAny,
-  CellDep,
-  type CellDepLike,
   type Client,
-  ClientPublicMainnet,
-  ClientPublicTestnet,
   HasherCkb,
   type Hex,
   hexFrom,
-  type HexLike,
+  KnownScript,
   numLeToBytes,
   Script,
   Signer,
@@ -31,66 +27,7 @@ const PUBLIC_KEY_SIZE = 32;
 const SIGNATURE_SIZE = 7856;
 const LOCK_SIZE = 5 + PUBLIC_KEY_SIZE + SIGNATURE_SIZE;
 
-/** An explicit deployment of the CKB SPHINCS+ lock. @public */
-export interface SphincsLockDeployment {
-  readonly addressPrefix?: Client["addressPrefix"];
-  readonly codeHash: HexLike;
-  readonly hashType: Script["hashType"];
-  readonly cellDep: CellDepLike;
-}
-
-/** CKB mainnet deployment documented in the upstream lock repository. @public */
-export const SPHINCS_LOCK_MAINNET = Object.freeze({
-  addressPrefix: "ckb",
-  codeHash:
-    "0x302d35982f865ebcbedb9a9360e40530ed32adb8e10b42fbbe70d8312ff7cedf",
-  hashType: "type",
-  cellDep: Object.freeze({
-    outPoint: Object.freeze({
-      txHash:
-        "0x4598d00df2f3dc8bc40eee38689a539c94f6cc3720b7a2a6746736daa60f500a",
-      index: 0,
-    }),
-    depType: "code",
-  }),
-} satisfies SphincsLockDeployment);
-
-/** CKB testnet data1 deployment documented in the upstream lock repository. @public */
-export const SPHINCS_LOCK_TESTNET_DATA1 = Object.freeze({
-  addressPrefix: "ckt",
-  codeHash:
-    "0x147ecbb5c5127d982ee1362d2c2bb4267803da2eb006d150e88af6caaa0a7eaf",
-  hashType: "data1",
-  cellDep: Object.freeze({
-    outPoint: Object.freeze({
-      txHash:
-        "0x631d9a6049fb1fc3790e89d9daf35abe535b5e754cd8c3404319319710f0b106",
-      index: 0,
-    }),
-    depType: "code",
-  }),
-} satisfies SphincsLockDeployment);
-
-/**
- * Convenient data2 (CKB VM v2) address for the same testnet code cell.
- * @public
- */
-export const SPHINCS_LOCK_TESTNET_DATA2 = Object.freeze({
-  ...SPHINCS_LOCK_TESTNET_DATA1,
-  hashType: "data2",
-} satisfies SphincsLockDeployment);
-
-/** Legacy name for the explicit data1 deployment. @public */
-export const SPHINCS_LOCK_TESTNET = SPHINCS_LOCK_TESTNET_DATA1;
-
-/** Both testnet address forms, with data2 recommended for receive and change. @public */
-export const SPHINCS_LOCK_TESTNET_DEPLOYMENTS = Object.freeze([
-  SPHINCS_LOCK_TESTNET_DATA2,
-  SPHINCS_LOCK_TESTNET_DATA1,
-] as const);
-
-/** Produce the single-key SLH-DSA-SHA2-128s CKB lock args. @public */
-export function sphincsLockArgs(publicKey: BytesLike): Hex {
+function sphincsLockArgs(publicKey: BytesLike): Hex {
   const key = bytesFrom(publicKey);
   if (key.length !== PUBLIC_KEY_SIZE) {
     throw new Error("An SLH-DSA-SHA2-128s public key must be 32 bytes");
@@ -104,9 +41,6 @@ export function sphincsLockArgs(publicKey: BytesLike): Hex {
 /** Inputs to the transaction-only SPHINCS+ signer. @public */
 export interface SphincsLockSignerOptions {
   readonly publicKey: BytesLike;
-  /** Override the public client's default, or select a custom deployment. */
-  readonly deployment?: SphincsLockDeployment;
-  readonly deployments?: never;
   /**
    * Sign the supplied raw 32-byte digest using pure SLH-DSA-SHA2-128s with an
    * empty context. Return the 7,856-byte signature, not a witness or prehash.
@@ -114,36 +48,6 @@ export interface SphincsLockSignerOptions {
    */
   readonly signDigest?: (digest: Uint8Array) => BytesLike | Promise<BytesLike>;
 }
-
-/**
- * Track several lock deployments for one public key. The first is recommended
- * for new receive and change outputs.
- * @public
- */
-export interface SphincsLockMultiSignerOptions extends Omit<
-  SphincsLockSignerOptions,
-  "deployment" | "deployments"
-> {
-  readonly deployment?: never;
-  readonly deployments: readonly [
-    SphincsLockDeployment,
-    ...SphincsLockDeployment[],
-  ];
-}
-
-function getDefaultDeployments(
-  client: Client,
-): readonly SphincsLockDeployment[] {
-  if (client instanceof ClientPublicTestnet) {
-    return SPHINCS_LOCK_TESTNET_DEPLOYMENTS;
-  }
-  if (client instanceof ClientPublicMainnet) {
-    return [SPHINCS_LOCK_MAINNET];
-  }
-  throw new Error("Specify a SPHINCS+ deployment for a custom CKB client");
-}
-
-type ConfiguredLock = { script: Script; cellDep: CellDep };
 
 function writeBytes(hasher: HasherCkb, value: BytesLike): void {
   const bytes = bytesFrom(value);
@@ -197,55 +101,17 @@ function messageAll(
  * @public
  */
 export class SignerCkbSphincs extends Signer {
-  readonly publicKey: Hex;
-  private readonly locks: ConfiguredLock[];
+  private readonly publicKey: Hex;
+  private readonly args: Hex;
   private readonly signDigest?: SphincsLockSignerOptions["signDigest"];
 
   constructor(
     client: Client,
-    options: SphincsLockSignerOptions | SphincsLockMultiSignerOptions,
+    { publicKey, signDigest }: SphincsLockSignerOptions,
   ) {
     super(client);
-    const {
-      publicKey,
-      signDigest,
-      deployment,
-      deployments: overrides,
-    } = options;
-    if (
-      overrides !== undefined &&
-      (deployment !== undefined ||
-        !Array.isArray(overrides) ||
-        overrides.length === 0)
-    ) {
-      throw new Error(
-        "Specify a single SPHINCS+ deployment or a nonempty list",
-      );
-    }
-    const deployments =
-      overrides ??
-      (deployment === undefined ? getDefaultDeployments(client) : [deployment]);
     this.publicKey = hexFrom(publicKey);
-    const args = sphincsLockArgs(this.publicKey);
-    this.locks = [];
-    for (const deployment of deployments) {
-      if (
-        deployment.addressPrefix !== undefined &&
-        deployment.addressPrefix !== client.addressPrefix
-      ) {
-        throw new Error("The SPHINCS+ deployment does not match the client");
-      }
-      const script = Script.from({
-        codeHash: deployment.codeHash,
-        hashType: deployment.hashType,
-        args,
-      });
-      if (this.locks.some((lock) => lock.script.eq(script))) {
-        throw new Error("Duplicate SPHINCS+ deployment script");
-      }
-      const cellDep = CellDep.from(deployment.cellDep).clone();
-      this.locks.push({ script, cellDep });
-    }
+    this.args = sphincsLockArgs(this.publicKey);
     this.signDigest = signDigest;
   }
 
@@ -268,12 +134,29 @@ export class SignerCkbSphincs extends Signer {
     return this.getRecommendedAddress();
   }
 
+  private async getDeployment() {
+    const { codeHash, hashType, cellDeps } = await this.client.getKnownScript(
+      KnownScript.Sphincs,
+    );
+    // The registered VM v1 deployment can also run under VM v2. Prefer that
+    // address while continuing to discover and spend cells locked with data1.
+    const lock = Script.from({ codeHash, hashType, args: this.args });
+    return {
+      locks:
+        hashType === "data1"
+          ? [
+              Script.from({ codeHash, hashType: "data2", args: this.args }),
+              lock,
+            ]
+          : [lock],
+      cellDeps,
+    };
+  }
+
   async getAddressObjs(): Promise<Address[]> {
-    return this.locks.map(({ script }) =>
-      Address.from({
-        prefix: this.client.addressPrefix,
-        script: script.clone(),
-      }),
+    const { locks } = await this.getDeployment();
+    return locks.map((script) =>
+      Address.from({ prefix: this.client.addressPrefix, script }),
     );
   }
 
@@ -313,11 +196,11 @@ export class SignerCkbSphincs extends Signer {
     );
   }
 
-  private getGroups(inputs: CellAny[]): Map<ConfiguredLock, number[]> {
-    const groups = new Map<ConfiguredLock, number[]>();
+  private getGroups(inputs: CellAny[], locks: Script[]): number[][] {
+    const groups = new Map<number, number[]>();
     inputs.forEach(({ cellOutput }, i) => {
-      const match = this.locks.find(({ script }) => cellOutput.lock.eq(script));
-      if (!match) {
+      const match = locks.findIndex((script) => cellOutput.lock.eq(script));
+      if (match === -1) {
         return;
       }
       const group = groups.get(match);
@@ -327,7 +210,7 @@ export class SignerCkbSphincs extends Signer {
         groups.set(match, [i]);
       }
     });
-    return groups;
+    return [...groups.values()];
   }
 
   private witnessLockPrefix(): string {
@@ -338,12 +221,16 @@ export class SignerCkbSphincs extends Signer {
     txLike: TransactionLike,
   ): Promise<Transaction> {
     const tx = Transaction.from(txLike).clone();
-    const groups = this.getGroups(await this.resolveInputs(tx));
+    const { locks, cellDeps } = await this.getDeployment();
+    const groups = this.getGroups(await this.resolveInputs(tx), locks);
+    if (!groups.length) {
+      return tx;
+    }
+    await tx.addCellDepInfos(this.client, cellDeps);
     const placeholder = hexFrom(
       this.witnessLockPrefix() + "00".repeat(SIGNATURE_SIZE),
     );
-    for (const [{ cellDep }, [first]] of groups) {
-      tx.addCellDeps(cellDep.clone());
+    for (const [first] of groups) {
       const witness = tx.getWitnessArgsUnsafe(first) ?? WitnessArgs.from({});
       witness.lock = placeholder;
       tx.setWitnessArgs(first, witness);
@@ -356,21 +243,32 @@ export class SignerCkbSphincs extends Signer {
   ): Promise<Transaction> {
     const tx = Transaction.from(txLike).clone();
     const inputs = await this.resolveInputs(tx);
-    const groups = this.getGroups(inputs);
-    if (!groups.size) {
+    const { locks, cellDeps } = await this.getDeployment();
+    const groups = this.getGroups(inputs, locks);
+    if (!groups.length) {
       return tx;
     }
     if (!this.signDigest) {
       throw new Error("No SPHINCS+ signing backend is available");
     }
+    const requiredDeps = await this.client.getCellDeps(cellDeps);
+    if (
+      !requiredDeps.length ||
+      requiredDeps.some(
+        (required) => !tx.cellDeps.some((dep) => dep.eq(required)),
+      )
+    ) {
+      throw new Error(
+        "Prepare the transaction with the SPHINCS+ signer before signing",
+      );
+    }
     const prefix = this.witnessLockPrefix();
     // Check every group before requesting any signatures. A group signs all
     // resolved previous outputs, but only its own group witnesses and extras.
-    const jobs = Array.from(groups, ([{ cellDep }, group]) => {
+    const jobs = groups.map((group) => {
       const [first] = group;
       const witness = tx.getWitnessArgsUnsafe(first);
       if (
-        !tx.cellDeps.some((dep) => dep.eq(cellDep)) ||
         !witness?.lock?.startsWith(prefix) ||
         bytesFrom(witness.lock).length !== LOCK_SIZE
       ) {

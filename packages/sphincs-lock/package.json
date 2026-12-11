@@ -18,6 +18,10 @@
     },
     "./package.json": "./package.json"
   },
+  "files": [
+    "dist",
+    "dist.commonjs"
+  ],
   "scripts": {
     "test": "vitest",
     "test:ci": "vitest run",

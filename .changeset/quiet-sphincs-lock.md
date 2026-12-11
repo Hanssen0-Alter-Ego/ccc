@@ -1,4 +1,5 @@
 ---
+"@ckb-ccc/core": minor
 "@ckb-ccc/sphincs-lock": minor
 ---
 
