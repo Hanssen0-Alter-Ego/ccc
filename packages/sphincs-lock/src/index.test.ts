@@ -15,6 +15,9 @@ import {
   SignerCkbSphincs,
   SPHINCS_LOCK_MAINNET,
   SPHINCS_LOCK_TESTNET,
+  SPHINCS_LOCK_TESTNET_DATA1,
+  SPHINCS_LOCK_TESTNET_DATA2,
+  SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
   sphincsLockArgs,
 } from "./index.js";
 
@@ -136,6 +139,177 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
     expect(mainAddress.script.codeHash).not.toBe(lock.codeHash);
     expect(mainAddress.script.hashType).toBe("type");
     expect(testAddress.script.hashType).toBe("data1");
+  });
+
+  it("recommends data2 and restores both testnet addresses from the same key", async () => {
+    const client = new ClientPublicTestnet();
+    const dual = new SignerCkbSphincs(client, {
+      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
+      publicKey,
+    });
+    const data1 = new SignerCkbSphincs(client, {
+      deployment: SPHINCS_LOCK_TESTNET_DATA1,
+      publicKey,
+    });
+    const data2 = new SignerCkbSphincs(client, {
+      deployment: SPHINCS_LOCK_TESTNET_DATA2,
+      publicKey,
+    });
+    const [newAddress, oldAddress] = await dual.getAddresses();
+    expect(newAddress).not.toBe(oldAddress);
+    expect(newAddress).toBe(await dual.getRecommendedAddress());
+    expect(newAddress).toBe(await data2.getRecommendedAddress());
+    expect(oldAddress).toBe(await data1.getRecommendedAddress());
+    expect(await data1.getAddresses()).toEqual([oldAddress]);
+    expect(await data2.getAddresses()).toEqual([newAddress]);
+    expect(SPHINCS_LOCK_TESTNET).toBe(SPHINCS_LOCK_TESTNET_DATA1);
+    const restored = new SignerCkbSphincs(client, {
+      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
+      publicKey: hexFrom(publicKey),
+    });
+    expect(await restored.getAddresses()).toEqual([newAddress, oldAddress]);
+  });
+
+  it("signs each supported group independently and preserves other witnesses", async () => {
+    const client = new ClientPublicTestnet();
+    const secondSignature = new Uint8Array(7856).fill(0x6b);
+    const signDigest = vi
+      .fn((_digest: Uint8Array) => signature)
+      .mockReturnValueOnce(signature)
+      .mockReturnValueOnce(secondSignature);
+    const signer = new SignerCkbSphincs(client, {
+      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
+      publicKey,
+      signDigest,
+    });
+    const [{ script: data2 }, { script: data1 }] =
+      await signer.getAddressObjs();
+    const previous = [otherLock, data1, data2, data1].map((lock, i) =>
+      previousCell(
+        "0" + (i + 1),
+        { capacity: 100_00000000n, lock },
+        ["0x11", "0x22", "0x33", "0x"][i],
+      ),
+    );
+    vi.spyOn(client, "getTransactionNoCache").mockImplementation(
+      async (hash) =>
+        previous.find(({ input }) => input.outPoint.txHash === hash)?.response,
+    );
+    const tx = Transaction.from({
+      inputs: previous.map(({ input }) => input),
+      outputs: [
+        { capacity: 100_00000000n, lock: otherLock },
+        { capacity: 299_99970000n, lock: data2 },
+      ],
+      witnesses: [
+        "0xfeed",
+        WitnessArgs.from({ inputType: "0x12" }).toBytes(),
+        WitnessArgs.from({ outputType: "0x" }).toBytes(),
+        "0xef",
+        "0xaabb",
+      ],
+    });
+    const prepared = await signer.prepareTransaction(tx);
+    expect(prepared.cellDeps).toHaveLength(1);
+    expect(prepared.hash()).toBe(
+      "0xf2080acb68a025162fee3d39585e967d7c2715aba0685ac08587f615f9dda1cb",
+    );
+    const prefix = "0x8001010163" + hexFrom(publicKey).slice(2);
+    for (const i of [1, 2]) {
+      expect(prepared.getWitnessArgsUnsafe(i)?.lock).toBe(
+        prefix + "00".repeat(7856),
+      );
+    }
+    const signed = await signer.signOnlyTransaction(prepared);
+    // Independent Molecule / Python BLAKE2b oracle for data1 (inputs 1,3)
+    // and data2 (input 2), with different first witness type fields.
+    expect(signDigest.mock.calls).toEqual([
+      [
+        bytesFrom(
+          "0x2ecf47d9c36ccc2db6a4a570aa1bf6d7aa9e3d3f98d8a3665d7a49b8f0cd2f17",
+        ),
+      ],
+      [
+        bytesFrom(
+          "0xd68f9d382dd4eec97dacbcbccfcd68793f57dc0393dc50819ae4031440632008",
+        ),
+      ],
+    ]);
+    expect(signed.getWitnessArgsUnsafe(1)).toMatchObject({
+      lock: prefix + "5a".repeat(7856),
+      inputType: "0x12",
+      outputType: undefined,
+    });
+    expect(signed.getWitnessArgsUnsafe(2)).toMatchObject({
+      lock: prefix + "6b".repeat(7856),
+      inputType: undefined,
+      outputType: "0x",
+    });
+    expect(signed.witnesses[0]).toBe(tx.witnesses[0]);
+    expect(signed.witnesses.slice(3)).toEqual(tx.witnesses.slice(3));
+    expect(signed.toBytes().length).toBe(prepared.toBytes().length);
+    expect(signed.hash()).toBe(prepared.hash());
+
+    const legacy = new SignerCkbSphincs(client, {
+      deployment: SPHINCS_LOCK_TESTNET,
+      publicKey,
+      signDigest,
+    });
+    const legacyPrepared = await legacy.prepareTransaction(tx);
+    expect(legacyPrepared.getWitnessArgsUnsafe(1)?.lock).toBe(
+      prefix + "00".repeat(7856),
+    );
+    expect(legacyPrepared.witnesses[2]).toBe(tx.witnesses[2]);
+    signDigest.mockClear();
+    await expect(signer.signOnlyTransaction(legacyPrepared)).rejects.toThrow(
+      "Prepare",
+    );
+    expect(signDigest).not.toHaveBeenCalled();
+  });
+
+  it("sizes both groups and sends change to data2 by default", async () => {
+    const client = new ClientPublicTestnet();
+    const signer = new SignerCkbSphincs(client, {
+      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
+      publicKey,
+      signDigest: () => signature,
+    });
+    const [{ script: data2 }, { script: data1 }] =
+      await signer.getAddressObjs();
+    const previous = Transaction.from({
+      inputs: [{ outPoint: outPoint("99") }],
+      outputs: [data1, data2].map((lock) => ({
+        capacity: 100_00000000n,
+        lock,
+      })),
+    });
+    const rpc = vi.spyOn(client, "getTransactionNoCache").mockResolvedValue(
+      ClientTransactionResponse.from({
+        transaction: previous,
+        status: "committed",
+      }),
+    );
+    const tx = Transaction.from({
+      inputs: previous.outputs.map((cellOutput, i) => ({
+        outPoint: { txHash: previous.hash(), index: i },
+        cellOutput,
+        outputData: "0x",
+      })),
+      outputs: [{ capacity: 100_00000000n, lock: otherLock }],
+    });
+    const feeRate = 1_234n;
+    await tx.completeFeeBy(signer, feeRate, undefined, {
+      shouldAddInputs: false,
+    });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(tx.outputs).toHaveLength(2);
+    expect(tx.outputs[1].lock.eq(data2)).toBe(true);
+    expect(tx.witnesses).toHaveLength(2);
+    expect(tx.cellDeps).toHaveLength(1);
+    expect(tx.toBytes().length).toBeGreaterThan(2 * 7893);
+    const signed = await signer.signOnlyTransaction(tx);
+    expect(signed.toBytes().length).toBe(tx.toBytes().length);
+    expect(await signed.getFee(client)).toBe(signed.estimateFee(feeRate));
   });
 
   it.each([
