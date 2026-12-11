@@ -1,10 +1,13 @@
 import {
   bytesFrom,
+  Cell,
   ClientPublicMainnet,
   ClientPublicTestnet,
+  ClientTransactionResponse,
   hexFrom,
   Script,
   Transaction,
+  type TransactionLike,
   WitnessArgs,
 } from "@ckb-ccc/core";
 import { describe, expect, it, vi } from "vitest";
@@ -32,6 +35,30 @@ function outPoint(i: string) {
   return { txHash: "0x" + i.repeat(32), index: 0 };
 }
 
+function previousCell(
+  i: string,
+  output: NonNullable<TransactionLike["outputs"]>[number],
+  data: string,
+) {
+  const transaction = Transaction.from({
+    inputs: [{ outPoint: outPoint(i) }],
+    outputs: [output],
+    outputsData: [data],
+  });
+  const outPointOfCell = { txHash: transaction.hash(), index: 0 };
+  return {
+    response: ClientTransactionResponse.from({
+      transaction,
+      status: "committed",
+    }),
+    input: {
+      outPoint: outPointOfCell,
+      cellOutput: transaction.outputs[0],
+      outputData: data,
+    },
+  };
+}
+
 async function fixture(presentEmptyOutputType = true) {
   const signDigest = vi.fn((_digest: Uint8Array) => signature);
   const client = new ClientPublicTestnet();
@@ -41,28 +68,30 @@ async function fixture(presentEmptyOutputType = true) {
     signDigest,
   });
   const { script: lock } = await signer.getRecommendedAddressObj();
+  const previous = [
+    previousCell("01", { capacity: 100_00000000n, lock: otherLock }, "0x77"),
+    previousCell(
+      "02",
+      { capacity: 120_00000000n, lock, type: typeScript },
+      "0x123456",
+    ),
+    previousCell("03", { capacity: 100_00000000n, lock }, "0x"),
+  ];
+  const rpc = vi
+    .spyOn(client, "getTransactionNoCache")
+    .mockImplementation(
+      async (hash) =>
+        previous.find(({ input }) => input.outPoint.txHash === hash)?.response,
+    );
   return {
+    client,
     lock,
+    rpc,
     signDigest,
     signer,
+    previous,
     tx: Transaction.from({
-      inputs: [
-        {
-          outPoint: outPoint("01"),
-          cellOutput: { capacity: 100_00000000n, lock: otherLock },
-          outputData: "0x77",
-        },
-        {
-          outPoint: outPoint("02"),
-          cellOutput: { capacity: 120_00000000n, lock, type: typeScript },
-          outputData: "0x123456",
-        },
-        {
-          outPoint: outPoint("03"),
-          cellOutput: { capacity: 100_00000000n, lock },
-          outputData: "0x",
-        },
-      ],
+      inputs: previous.map(({ input }) => input),
       outputs: [
         { capacity: 99_99980000n, lock: otherLock },
         { capacity: 220_00000000n, lock },
@@ -112,11 +141,11 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
   it.each([
     [
       true,
-      "0xdec30a883c1345ecc54d1c5ac01f2519d3f1f79aae0e874ba002faa3f2a5ef1f",
+      "0xf23eae581a0b3f279d1d88a5300819480c7fab58017ee6722bdab700831eaa3a",
     ],
     [
       false,
-      "0xe722ef55b58be7bfb7d028bf6f83ccc0f18f344869b038ef8fa2a1b006953c1a",
+      "0x4cdb727522aa776c3a77e28aa79eee5eba8daf055fb03d16dd75d962c5f9da38",
     ],
   ])(
     "composes and signs a non-leading group (empty output type: %s)",
@@ -127,7 +156,7 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
       const prepared = await signer.prepareTransaction(tx);
       expect(signDigest).not.toHaveBeenCalled();
       expect(prepared.hash()).toBe(
-        "0xe6f8d0ec82b122fd21e5557f397c17af1aa5450f9b3bcf58d6a404d84b775d29",
+        "0x620e5274aa3a6c10b6fc2ebf9807b1db38b297934f23025bd38404ad1712023d",
       );
       expect(tx.cellDeps).toHaveLength(0);
       expect(prepared.cellDeps).toHaveLength(1);
@@ -153,14 +182,59 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
     },
   );
 
+  it("signs cells collected without data using the full previous output", async () => {
+    const { client, lock, previous, rpc, signer, signDigest, tx } =
+      await fixture();
+    const indexedCell = Cell.from({ ...previous[1].input, outputData: "0x" });
+    vi.spyOn(client, "findCellsPagedNoCache")
+      .mockResolvedValueOnce({
+        cells: [indexedCell],
+        lastCursor: "",
+      })
+      .mockResolvedValue({ cells: [], lastCursor: "" });
+    const collected: Cell[] = [];
+    for await (const cell of client.findCellsByLock(lock, undefined, false)) {
+      collected.push(cell);
+    }
+    expect(collected).toHaveLength(1);
+    const [withoutData] = collected;
+    await client.cache.recordCells(withoutData);
+    expect((await client.getCell(withoutData.outPoint))?.outputData).toBe("0x");
+    tx.inputs[1].outputData = withoutData.outputData;
+
+    const prepared = await signer.prepareTransaction(tx);
+    expect(tx.inputs[1].outputData).toBe("0x");
+    expect(prepared.inputs[1].outputData).toBe("0x123456");
+    expect(rpc).toHaveBeenCalledTimes(3);
+    await signer.signOnlyTransaction(prepared);
+    expect(rpc).toHaveBeenCalledTimes(3); // Reuses the verified full transaction cache.
+    expect(signDigest).toHaveBeenCalledExactlyOnceWith(
+      bytesFrom(
+        "0xf23eae581a0b3f279d1d88a5300819480c7fab58017ee6722bdab700831eaa3a",
+      ),
+    );
+  });
+
+  it("does not sign when a previous output cannot be resolved", async () => {
+    const { rpc, signer, signDigest, tx } = await fixture();
+    rpc.mockResolvedValue(undefined);
+    await expect(signer.signTransaction(tx)).rejects.toThrow(
+      "Unable to resolve SPHINCS+ input",
+    );
+    expect(signDigest).not.toHaveBeenCalled();
+  });
+
   it("estimates fees with a single placeholder for multiple inputs and change", async () => {
-    const { signer, lock, signDigest } = await fixture();
+    const { signer, lock, rpc, signDigest } = await fixture();
+    const previous = ["01", "02"].map((i) =>
+      previousCell(i, { capacity: 100_00000000n, lock }, "0x"),
+    );
+    rpc.mockImplementation(
+      async (hash) =>
+        previous.find(({ input }) => input.outPoint.txHash === hash)?.response,
+    );
     const tx = Transaction.from({
-      inputs: [1, 2].map((i) => ({
-        outPoint: outPoint("0" + i),
-        cellOutput: { capacity: 100_00000000n, lock },
-        outputData: "0x",
-      })),
+      inputs: previous.map(({ input }) => input),
       outputs: [{ capacity: 100_00000000n, lock: otherLock }],
     });
     await tx.completeFeeBy(signer, 1_000n, undefined, {
@@ -187,10 +261,10 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
   });
 
   it("fails closed if the transaction or signing backend is not ready", async () => {
-    const { signer, tx, signDigest } = await fixture();
+    const { client, signer, tx, signDigest } = await fixture();
     await expect(signer.signOnlyTransaction(tx)).rejects.toThrow("Prepare");
     expect(signDigest).not.toHaveBeenCalled();
-    const watchOnly = new SignerCkbSphincs(new ClientPublicTestnet(), {
+    const watchOnly = new SignerCkbSphincs(client, {
       deployment: SPHINCS_LOCK_TESTNET,
       publicKey,
     });

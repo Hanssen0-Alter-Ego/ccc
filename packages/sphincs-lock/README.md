@@ -29,7 +29,9 @@ witness of the matching lock group before CCC estimates fees. Once inputs,
 outputs, dependencies and non-signature witness fields are final, call
 `signOnlyTransaction` (or use CCC's `signTransaction` to prepare then sign).
 The digest uses `CKB_TX_MESSAGE_ALL`, including all resolved previous outputs
-and their data. With multiple lock groups, prepare every group before collecting
+and their data. The client must be able to retrieve full previous transactions
+by hash, even if an indexer omitted cell data. With multiple lock groups,
+prepare every group before collecting
 signatures. Custom lock deployments such as OffCKB may be supplied explicitly;
 only use trusted deployment metadata. A CKB RPC may require callers to select
 its custom-lock output policy explicitly rather than using the default policy.
