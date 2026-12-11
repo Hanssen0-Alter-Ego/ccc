@@ -1,6 +1,7 @@
 import {
   bytesFrom,
   Cell,
+  ClientJsonRpc,
   ClientPublicMainnet,
   ClientPublicTestnet,
   ClientTransactionResponse,
@@ -127,7 +128,6 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
         }),
     ).toThrow("does not match");
     const mainnet = new SignerCkbSphincs(new ClientPublicMainnet(), {
-      deployment: SPHINCS_LOCK_MAINNET,
       publicKey,
     });
     const mainAddress = await mainnet.getRecommendedAddressObj();
@@ -143,10 +143,7 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
 
   it("recommends data2 and restores both testnet addresses from the same key", async () => {
     const client = new ClientPublicTestnet();
-    const dual = new SignerCkbSphincs(client, {
-      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
-      publicKey,
-    });
+    const dual = new SignerCkbSphincs(client, { publicKey });
     const data1 = new SignerCkbSphincs(client, {
       deployment: SPHINCS_LOCK_TESTNET_DATA1,
       publicKey,
@@ -164,10 +161,67 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
     expect(await data2.getAddresses()).toEqual([newAddress]);
     expect(SPHINCS_LOCK_TESTNET).toBe(SPHINCS_LOCK_TESTNET_DATA1);
     const restored = new SignerCkbSphincs(client, {
-      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
       publicKey: hexFrom(publicKey),
     });
     expect(await restored.getAddresses()).toEqual([newAddress, oldAddress]);
+  });
+
+  it("accepts explicit overrides and ignores an undefined alternative", async () => {
+    const client = new ClientPublicTestnet();
+    const single = new SignerCkbSphincs(client, {
+      publicKey,
+      deployment: SPHINCS_LOCK_TESTNET_DATA1,
+      deployments: undefined,
+    });
+    const [address] = await single.getAddressObjs();
+    expect(
+      (await single.getAddressObjs()).map(({ script }) => script.hashType),
+    ).toEqual(["data1"]);
+    const overrides = new SignerCkbSphincs(client, {
+      publicKey,
+      deployment: undefined,
+      deployments: [SPHINCS_LOCK_TESTNET_DATA1, SPHINCS_LOCK_TESTNET_DATA2],
+    });
+    expect(await overrides.getRecommendedAddress()).toBe(address.toString());
+    const defaulted = new SignerCkbSphincs(client, {
+      publicKey,
+      deployment: undefined,
+      deployments: undefined,
+    });
+    expect(await defaulted.getAddresses()).toHaveLength(2);
+    expect(() => {
+      // @ts-expect-error An explicit list must be nonempty.
+      new SignerCkbSphincs(client, { publicKey, deployments: [] });
+    }).toThrow("Specify a single SPHINCS+ deployment or a nonempty list");
+    const both = {
+      publicKey,
+      deployment: SPHINCS_LOCK_TESTNET_DATA1,
+      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
+    };
+    expect(() => {
+      // @ts-expect-error A concrete deployment and a list are mutually exclusive.
+      new SignerCkbSphincs(client, both);
+    }).toThrow("Specify a single SPHINCS+ deployment or a nonempty list");
+  });
+
+  it("requires a trusted deployment for generic clients even with a testnet prefix", async () => {
+    const custom = new (class extends ClientJsonRpc {
+      get addressPrefix() {
+        return "ckt";
+      }
+    })("http://127.0.0.1:8114");
+    expect(() => new SignerCkbSphincs(custom, { publicKey })).toThrow(
+      "Specify a SPHINCS+ deployment for a custom CKB client",
+    );
+    const explicit = new SignerCkbSphincs(custom, {
+      publicKey,
+      deployment: {
+        ...SPHINCS_LOCK_TESTNET_DATA1,
+        codeHash: otherLock.codeHash,
+      },
+    });
+    const [address] = await explicit.getAddressObjs();
+    expect(address.script.codeHash).toBe(otherLock.codeHash);
   });
 
   it("signs each supported group independently and preserves other witnesses", async () => {
@@ -270,7 +324,6 @@ describe("SLH-DSA-SHA2-128s CKB lock", () => {
   it("sizes both groups and sends change to data2 by default", async () => {
     const client = new ClientPublicTestnet();
     const signer = new SignerCkbSphincs(client, {
-      deployments: SPHINCS_LOCK_TESTNET_DEPLOYMENTS,
       publicKey,
       signDigest: () => signature,
     });

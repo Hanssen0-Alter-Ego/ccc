@@ -6,6 +6,8 @@ import {
   CellDep,
   type CellDepLike,
   type Client,
+  ClientPublicMainnet,
+  ClientPublicTestnet,
   HasherCkb,
   type Hex,
   hexFrom,
@@ -102,7 +104,9 @@ export function sphincsLockArgs(publicKey: BytesLike): Hex {
 /** Inputs to the transaction-only SPHINCS+ signer. @public */
 export interface SphincsLockSignerOptions {
   readonly publicKey: BytesLike;
-  readonly deployment: SphincsLockDeployment;
+  /** Override the public client's default, or select a custom deployment. */
+  readonly deployment?: SphincsLockDeployment;
+  readonly deployments?: never;
   /**
    * Sign the supplied raw 32-byte digest using pure SLH-DSA-SHA2-128s with an
    * empty context. Return the 7,856-byte signature, not a witness or prehash.
@@ -118,13 +122,25 @@ export interface SphincsLockSignerOptions {
  */
 export interface SphincsLockMultiSignerOptions extends Omit<
   SphincsLockSignerOptions,
-  "deployment"
+  "deployment" | "deployments"
 > {
   readonly deployment?: never;
   readonly deployments: readonly [
     SphincsLockDeployment,
     ...SphincsLockDeployment[],
   ];
+}
+
+function getDefaultDeployments(
+  client: Client,
+): readonly SphincsLockDeployment[] {
+  if (client instanceof ClientPublicTestnet) {
+    return SPHINCS_LOCK_TESTNET_DEPLOYMENTS;
+  }
+  if (client instanceof ClientPublicMainnet) {
+    return [SPHINCS_LOCK_MAINNET];
+  }
+  throw new Error("Specify a SPHINCS+ deployment for a custom CKB client");
 }
 
 type ConfiguredLock = { script: Script; cellDep: CellDep };
@@ -190,17 +206,25 @@ export class SignerCkbSphincs extends Signer {
     options: SphincsLockSignerOptions | SphincsLockMultiSignerOptions,
   ) {
     super(client);
-    const { publicKey, signDigest } = options;
-    const deployments =
-      "deployments" in options ? options.deployments : [options.deployment];
+    const {
+      publicKey,
+      signDigest,
+      deployment,
+      deployments: overrides,
+    } = options;
     if (
-      deployments.length === 0 ||
-      ("deployments" in options && options.deployment)
+      overrides !== undefined &&
+      (deployment !== undefined ||
+        !Array.isArray(overrides) ||
+        overrides.length === 0)
     ) {
       throw new Error(
         "Specify a single SPHINCS+ deployment or a nonempty list",
       );
     }
+    const deployments =
+      overrides ??
+      (deployment === undefined ? getDefaultDeployments(client) : [deployment]);
     this.publicKey = hexFrom(publicKey);
     const args = sphincsLockArgs(this.publicKey);
     this.locks = [];
