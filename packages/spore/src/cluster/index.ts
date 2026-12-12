@@ -257,13 +257,11 @@ export async function* findSporeClusters(params: {
   scriptInfo: SporeScriptInfo;
 }> {
   const { client, lock, lockSearchMode, order, limit, scriptInfos } = params;
-  const exactLock =
-    lock && lockSearchMode === "exact" ? ccc.Script.from(lock) : undefined;
-  const filter = exactLock
-    ? ccc.ClientIndexerSearchKeyFilter.exactScript(exactLock)
-    : lock
-      ? { script: lock }
-      : undefined;
+  const filter = lock
+    ? lockSearchMode === "exact"
+      ? ccc.ClientIndexerSearchKeyFilter.exactScript(lock)
+      : { script: lock }
+    : undefined;
   for (const scriptInfo of scriptInfos ??
     Object.values(getClusterScriptInfos(client))) {
     if (!scriptInfo) {
@@ -284,9 +282,6 @@ export async function* findSporeClusters(params: {
       order,
       limit,
     )) {
-      if (exactLock && !cluster.cellOutput.lock.eq(exactLock)) {
-        continue;
-      }
       yield {
         cell: cluster,
         cluster,

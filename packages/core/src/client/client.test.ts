@@ -126,6 +126,16 @@ describe("Client", () => {
           cellOutput: { capacity: 100, lock, type },
           outputData: "0x",
         });
+        const prefixOnly = Cell.from({
+          outPoint: { txHash: cell.outPoint.txHash, index: 1 },
+          cellOutput: {
+            capacity: 100,
+            lock,
+            type: { ...type, args: "0xb2c3d4" },
+          },
+          outputData: "0x",
+        });
+        await client.cache.markUsable(prefixOnly);
         const page = vi
           .spyOn(client, "findCellsPagedNoCache")
           .mockResolvedValue({ cells: [cell], lastCursor: "0x01" });
@@ -142,7 +152,7 @@ describe("Client", () => {
           cells.push(matched);
         }
 
-        expect(cells).toEqual([cell]);
+        expect(cells).toEqual(mode === "exact" ? [cell] : [prefixOnly, cell]);
         expect(page).toHaveBeenCalledTimes(1);
         const [[key, order, limit, cursor]] = page.mock.calls;
         expect(key).toMatchObject({ script: lock, scriptSearchMode: "exact" });

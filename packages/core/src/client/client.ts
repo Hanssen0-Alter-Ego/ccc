@@ -3,7 +3,6 @@ import {
   CellDep,
   OutPoint,
   OutPointLike,
-  Script,
   ScriptLike,
   Transaction,
   TransactionLike,
@@ -608,7 +607,7 @@ export abstract class Client {
    * }
    * ```
    */
-  async *findCellsByLock(
+  findCellsByLock(
     lock: ScriptLike,
     type?: ScriptLike | null,
     withData = true,
@@ -616,25 +615,20 @@ export abstract class Client {
     limit = 10,
     typeSearchMode: "prefix" | "exact" = "prefix",
   ): AsyncGenerator<Cell> {
-    const exactType =
-      type && typeSearchMode === "exact" ? Script.from(type) : undefined;
-    for await (const cell of this.findCells(
+    return this.findCells(
       {
         script: lock,
         scriptType: "lock",
         scriptSearchMode: "exact",
-        filter: exactType
-          ? ClientIndexerSearchKeyFilter.exactScript(exactType)
-          : { script: type },
+        filter:
+          type && typeSearchMode === "exact"
+            ? ClientIndexerSearchKeyFilter.exactScript(type)
+            : { script: type },
         withData,
       },
       order,
       limit,
-    )) {
-      if (!exactType || cell.cellOutput.type?.eq(exactType)) {
-        yield cell;
-      }
-    }
+    );
   }
 
   /**
